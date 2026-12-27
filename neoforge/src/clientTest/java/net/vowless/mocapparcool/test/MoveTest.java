@@ -56,7 +56,7 @@ public class MoveTest
 	private static final Map<String, Timeline> timelines = new TreeMap<>();
 	private static final Set<String> photographed = new HashSet<>();
 	private static int ticks = 0, total = 0, lastTick = 0;
-	private static boolean opened = false, failed = false, follow = false, staminaChanged = false, ownMoves = false, watching = false;
+	private static boolean finished = false, opened = false, failed = false, follow = false, staminaChanged = false, ownMoves = false, watching = false;
 	private static String observed = null;
 
 	private record Step(int tick, Runnable action) {}
@@ -526,9 +526,12 @@ public class MoveTest
 
 	private static void finish(String message)
 	{
+		if (finished) { return; }
+		finished = true;
 		System.out.println("MT: " + message);
 		System.out.flush();
-		Runtime.getRuntime().halt(0);
+		if (!message.equals("test passed")) { Runtime.getRuntime().halt(1); }
+		minecraft.stop();
 	}
 
 	private static void command(String command)
