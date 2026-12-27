@@ -8,7 +8,9 @@ import com.alrex.parcool.common.action.ParCoolActions;
 import com.alrex.parcool.common.network.ActionGroupStatePacket;
 import com.alrex.parcool.common.network.ActionStateSetPacket;
 import com.alrex.parcool.common.network.PlayerActionPacket;
+import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
@@ -98,6 +100,12 @@ public class MovePlayback
 			player.setDeltaMovement(Vec3.ZERO);
 			player.setNoGravity(true);
 			player.setPos(point);
+
+			// Packets of mocap and Minecraft add up on clients when someone stops moving, so the actor could stand next to the block.
+			if (actor.hidingTicks == HIDING_TRANSITION + 3 && player.level() instanceof ServerLevel level)
+			{
+				level.getChunkSource().broadcast(player, new ClientboundTeleportEntityPacket(player));
+			}
 		});
 	}
 

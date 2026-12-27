@@ -326,7 +326,7 @@ public class MoveTest
 		{
 			if (!(action instanceof ContinuableAction continuableAction) || !continuableAction.isDoing()) { continue; }
 			timeline.moves.computeIfAbsent(getName(action), (name) -> new TreeSet<>()).add(tick);
-			if (continuableAction.getDoingTick() == 12 && STANDING_STILL.contains(getName(action)))
+			if (continuableAction.getDoingTick() == 16 && STANDING_STILL.contains(getName(action)))
 			{
 				// other players only see the position the server knows
 				timeline.positions.put(getName(action), player == actor ? player.position() : minecraft.getSingleplayerServer().getPlayerList().getPlayers().get(0).position());
