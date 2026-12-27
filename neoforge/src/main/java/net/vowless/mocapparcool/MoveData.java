@@ -1,121 +1,156 @@
 package net.vowless.mocapparcool;
 
-import com.alrex.parcool.api.action.Action;
-import com.alrex.parcool.api.action.ActionEntry;
-import com.alrex.parcool.api.action.SynchronizedProperty;
-import com.alrex.parcool.common.Parkourability;
-import com.alrex.parcool.common.action.InteractingWallDirection;
-import com.alrex.parcool.common.action.ParCoolActions;
-import com.alrex.parcool.common.network.ActionGroupStatePacket;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.Vec3;
 import net.mt1006.mocap.api.v1.extension.MocapPositionTransformer;
-import net.vowless.mocapparcool.mixin.SynchronizedDataHolderAccessor;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Arrays;
-import java.util.Comparator;
+import java.nio.BufferOverflowException;
+import java.nio.BufferUnderflowException;
+import java.nio.ByteBuffer;
 
-/** Values that belong to a move, like the side of the wall. They are kept in the format ParCool uses to send them. */
+/** Moves recorded values to where the playback is. They are in the format ParCool uses to send them, names of moves are names of their classes. */
 public class MoveData
 {
-	private static final byte[] EMPTY = new byte[0];
+	private static final int HIDING_AREA = 2, HIDING_POINT = HIDING_AREA + 6 * Integer.BYTES;
 
-	/** ParCool only packs values that changed, so all of them have to be marked. */
-	public static byte[] read(Action action)
+	/** Values sent when a move starts. */
+	static byte[] transformStart(String move, byte[] data, MocapPositionTransformer transformer)
 	{
-		SynchronizedProperty<?>[] properties = getProperties(action);
-		if (properties.length == 0) { return EMPTY; }
-
-		boolean[] dirty = new boolean[properties.length];
-		for (int i = 0; i < properties.length; i++)
+		return transform(data, (buffer) ->
 		{
-			dirty[i] = properties[i].isDirty();
-			properties[i].setDirty(true);
-		}
-		ActionGroupStatePacket.Entry entry = action.getSynchronizedData().packToEntry(ActionGroupStatePacket.Type.DATA, action.getEntry());
-		for (int i = 0; i < properties.length; i++) { properties[i].setDirty(dirty[i]); }
-		return entry != null ? entry.data() : EMPTY;
+			switch (move)
+			{
+				case "CatLeap", "ClingToCliff", "Slide", "QuickTurn" -> transformHorizontal(buffer, transformer);
+				case "HorizontalWallRun" ->
+				{
+					swap(buffer, 0, 1, transformer); // side of the wall
+					transformHorizontal(buffer, transformer);
+					transformHorizontal(buffer, transformer);
+				}
+				case "Dodge", "Roll" ->
+				{
+					buffer.position(Integer.BYTES - 1); // left and right, numbers are big-endian
+					swap(buffer, 2, 3, transformer);
+				}
+				case "Vault" ->
+				{
+					swap(buffer, 0, 1, transformer);
+					transformDirection(buffer, transformer);
+				}
+				case "VerticalWallRun" ->
+				{
+					buffer.position(Double.BYTES + Float.BYTES);
+					transformDirection(buffer, transformer);
+				}
+				case "WallJump" ->
+				{
+					transformDirection(buffer, transformer);
+					transformHorizontal(buffer, transformer);
+					swap(buffer, 1, 2, transformer);
+				}
+				case "RideZipline" ->
+				{
+					Vec3 offset = readVec(buffer);
+					writeVec(buffer, transformer.transformPos(offset).subtract(transformer.transformPos(Vec3.ZERO)));
+				}
+				case "HideInBlock" ->
+				{
+					buffer.position(HIDING_AREA);
+					transformArea(buffer, transformer);
+					transformPos(buffer, transformer);
+					transformPos(buffer, transformer);
+					transformDirection(buffer, transformer);
+				}
+				default -> {}
+			}
+		});
 	}
 
-	/** Moves recorded values to where the playback is. The decoder can't belong to a real player or actor, as its values get changed. */
-	public static byte[] transform(Parkourability decoder, ActionEntry<?> entry, byte[] data, MocapPositionTransformer transformer)
+	/** Values that change during a move. */
+	static byte[] transformState(String move, byte[] data, MocapPositionTransformer transformer)
 	{
-		Action action = decoder.get(entry);
-		SynchronizedProperty<?>[] properties = getProperties(action);
-		if (data.length == 0 || properties.length == 0) { return data; }
-
-		action.getSynchronizedData().acceptPacket(new ActionGroupStatePacket.Entry(ActionGroupStatePacket.Type.DATA, entry, data));
-		for (int i = 0; i < properties.length; i++) { transform(properties[i], entry.id().toString(), i, transformer); }
-		return read(action);
+		if (!move.equals("HorizontalWallRun")) { return data; }
+		return transform(data, (buffer) ->
+		{
+			float yaw = buffer.getFloat(0);
+			buffer.putFloat(transformer.transformRotation(yaw));
+		});
 	}
 
 	/** Where someone who hides in a block is standing. */
-	public static @Nullable Vec3 getHidingPoint(Parkourability parkourability)
+	static @Nullable Vec3 getHidingPoint(byte[] start)
 	{
-		return getProperties(parkourability.get(ParCoolActions.HIDE_IN_BLOCK))[2].get() instanceof Vec3 point ? point : null;
+		if (start.length < HIDING_POINT + 3 * Double.BYTES) { return null; }
+		return readVec(ByteBuffer.wrap(start).position(HIDING_POINT));
 	}
 
-	private static SynchronizedProperty<?>[] getProperties(Action action)
+	private interface Transformation
 	{
-		return ((SynchronizedDataHolderAccessor)action.getSynchronizedData()).mocap_parcool$getProperties();
+		void apply(ByteBuffer buffer);
 	}
 
-	@SuppressWarnings("unchecked")
-	private static <T> void transform(SynchronizedProperty<T> property, String move, int index, MocapPositionTransformer transformer)
+	private static byte[] transform(byte[] data, Transformation transformation)
 	{
-		T value = property.get();
-		if (value == null) { return; }
-
-		Object newValue = switch (value)
-		{
-			case InteractingWallDirection direction -> transformWall(direction, transformer);
-			case Enum<?> constant -> transformEnum(constant, transformer);
-			case Vec3 vec -> isPosition(move, index) ? transformer.transformPos(vec) : transformDirection(vec, transformer);
-			case BlockPos pos -> BlockPos.containing(transformer.transformPos(Vec3.atCenterOf(pos)));
-			case Float number when isRotation(move, index) -> transformer.transformRotation(number);
-			case Float number when move.equals("parcool:grapple") && index == 3 -> number * getScale(transformer); // length of the rope
-			case Boolean leftToWall when move.equals("parcool:horizontal_wall_run") && index == 1 -> leftToWall != isMirrored(transformer);
-			case Byte left when move.equals("parcool:skydive") && index == 1 -> isMirrored(transformer) ? (byte)-left : left;
-			default -> value;
-		};
-		property.set((T)newValue);
+		if (data.length == 0) { return data; }
+		byte[] newData = data.clone();
+		try { transformation.apply(ByteBuffer.wrap(newData)); }
+		catch (BufferUnderflowException | BufferOverflowException | IndexOutOfBoundsException | IllegalArgumentException e) { return data; } // not sent by ParCool
+		return newData;
 	}
 
-	private static boolean isPosition(String move, int index)
+	/** Reads without moving forward, so the new value can be written to the same place. */
+	private static Vec3 readVec(ByteBuffer buffer)
 	{
-		return (move.equals("parcool:grapple") || move.equals("parcool:hide_in_block")) && (index == 1 || index == 2);
+		int pos = buffer.position();
+		return new Vec3(buffer.getDouble(pos), buffer.getDouble(pos + Double.BYTES), buffer.getDouble(pos + 2 * Double.BYTES));
 	}
 
-	private static boolean isRotation(String move, int index)
+	private static void writeVec(ByteBuffer buffer, Vec3 vec)
 	{
-		return (move.equals("parcool:dodge") && index == 1) || (move.equals("parcool:long_jump") && index == 0);
+		buffer.putDouble(vec.x).putDouble(vec.y).putDouble(vec.z);
 	}
 
-	private static InteractingWallDirection transformWall(InteractingWallDirection direction, MocapPositionTransformer transformer)
+	private static void transformPos(ByteBuffer buffer, MocapPositionTransformer transformer)
 	{
-		Vec3 vec = transformDirection(direction.asVec(), transformer);
-		return Arrays.stream(InteractingWallDirection.values())
-				.filter((d) -> d.isOblique() == direction.isOblique() && d.isProtrusion() == direction.isProtrusion())
-				.max(Comparator.comparingDouble((d) -> d.asVec().dot(vec))).orElse(direction);
+		writeVec(buffer, transformer.transformPos(readVec(buffer)));
 	}
 
-	/** Enums of moves aren't public, so they are told apart by names. */
-	private static Enum<?> transformEnum(Enum<?> constant, MocapPositionTransformer transformer)
+	private static void transformDirection(ByteBuffer buffer, MocapPositionTransformer transformer)
 	{
-		String name = switch (constant.name())
-		{
-			case "LEFT" -> isMirrored(transformer) ? "RIGHT" : "LEFT";
-			case "RIGHT" -> isMirrored(transformer) ? "LEFT" : "RIGHT";
-			case "X" -> isAxisSwapped(transformer) ? "Z" : "X";
-			case "Z" -> isAxisSwapped(transformer) ? "X" : "Z";
-			default -> constant.name();
-		};
-		for (Enum<?> other : constant.getDeclaringClass().getEnumConstants())
-		{
-			if (other.name().equals(name)) { return other; }
-		}
-		return constant;
+		writeVec(buffer, transformDirection(readVec(buffer), transformer));
+	}
+
+	/** Direction without height. */
+	private static void transformHorizontal(ByteBuffer buffer, MocapPositionTransformer transformer)
+	{
+		int pos = buffer.position();
+		Vec3 vec = transformDirection(new Vec3(buffer.getDouble(pos), 0.0, buffer.getDouble(pos + Double.BYTES)), transformer);
+		buffer.putDouble(vec.x).putDouble(vec.z);
+	}
+
+	/** ParCool expects the lowest and the highest block. */
+	private static void transformArea(ByteBuffer buffer, MocapPositionTransformer transformer)
+	{
+		int pos = buffer.position();
+		BlockPos first = transformBlock(buffer, transformer), second = transformBlock(buffer, transformer);
+		buffer.position(pos);
+		buffer.putInt(Math.min(first.getX(), second.getX())).putInt(Math.min(first.getY(), second.getY())).putInt(Math.min(first.getZ(), second.getZ()));
+		buffer.putInt(Math.max(first.getX(), second.getX())).putInt(Math.max(first.getY(), second.getY())).putInt(Math.max(first.getZ(), second.getZ()));
+	}
+
+	private static BlockPos transformBlock(ByteBuffer buffer, MocapPositionTransformer transformer)
+	{
+		BlockPos pos = new BlockPos(buffer.getInt(), buffer.getInt(), buffer.getInt());
+		return BlockPos.containing(transformer.transformPos(Vec3.atCenterOf(pos)));
+	}
+
+	/** Replaces a value with the other one if the playback is mirrored, for example left with right. */
+	private static void swap(ByteBuffer buffer, int first, int second, MocapPositionTransformer transformer)
+	{
+		int value = buffer.get(buffer.position());
+		if (isMirrored(transformer)) { value = (value == first) ? second : (value == second ? first : value); }
+		buffer.put((byte)value);
 	}
 
 	private static Vec3 transformDirection(Vec3 vec, MocapPositionTransformer transformer)
@@ -128,16 +163,5 @@ public class MoveData
 		Vec3 x = transformDirection(new Vec3(1.0, 0.0, 0.0), transformer);
 		Vec3 z = transformDirection(new Vec3(0.0, 0.0, 1.0), transformer);
 		return x.x * z.z - x.z * z.x < 0.0;
-	}
-
-	private static boolean isAxisSwapped(MocapPositionTransformer transformer)
-	{
-		Vec3 x = transformDirection(new Vec3(1.0, 0.0, 0.0), transformer);
-		return Math.abs(x.z) > Math.abs(x.x);
-	}
-
-	private static float getScale(MocapPositionTransformer transformer)
-	{
-		return (float)transformer.transformPos(new Vec3(1.0, 0.0, 0.0)).distanceTo(transformer.transformPos(Vec3.ZERO));
 	}
 }
