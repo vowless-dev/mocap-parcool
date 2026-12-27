@@ -15,7 +15,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
 import net.mt1006.mocap.api.v1.extension.MocapPositionTransformer;
-import net.neoforged.neoforge.network.PacketDistributor;
+import net.minecraftforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -117,7 +117,7 @@ public class MovePlayback
 
 		Packet packet = new Packet();
 		actor.moves.forEach((entry, data) -> packet.add(ActionGroupStatePacket.Type.START, entry, data));
-		PacketDistributor.sendToPlayer(viewer, packet.createFor(player.getUUID()));
+		ParCool.getConnection().send(PacketDistributor.PLAYER.with(() -> viewer), packet.createFor(player.getUUID()));
 	}
 
 	static void onServerStop()

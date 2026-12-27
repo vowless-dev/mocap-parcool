@@ -28,10 +28,10 @@ import net.minecraft.world.level.WorldDataConfiguration;
 import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import net.minecraft.world.phys.Vec3;
-import net.neoforged.api.distmarker.Dist;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.fml.common.Mod;
 import net.vowless.mocapparcool.MoveData;
 
 import java.lang.reflect.Field;
@@ -46,7 +46,7 @@ import java.util.TreeSet;
 import java.util.function.Consumer;
 
 /** Plays by itself: does moves with real key input while recording, then compares them with the ones players see on the actor. */
-@EventBusSubscriber(modid = "mocap_parcool", value = Dist.CLIENT)
+@Mod.EventBusSubscriber(modid = "mocap_parcool", value = Dist.CLIENT)
 public class MoveTest
 {
 	private static final Minecraft minecraft = Minecraft.getInstance();
@@ -74,9 +74,9 @@ public class MoveTest
 		private int turned = 0; // ticks in which the animation really changed the model
 	}
 
-	@SubscribeEvent public static void onTickStart(ClientTickEvent.Pre event)
+	@SubscribeEvent public static void onTickStart(TickEvent.ClientTickEvent event)
 	{
-		if (minecraft.player == null) { return; }
+		if (event.phase != TickEvent.Phase.START || minecraft.player == null) { return; }
 		pressed.entrySet().removeIf((entry) ->
 		{
 			boolean down = entry.getValue() > ticks;
@@ -85,8 +85,9 @@ public class MoveTest
 		});
 	}
 
-	@SubscribeEvent public static void onTick(ClientTickEvent.Post event)
+	@SubscribeEvent public static void onTick(TickEvent.ClientTickEvent event)
 	{
+		if (event.phase != TickEvent.Phase.END) { return; }
 		if (++total > 14000) { finish("timeout, screen " + minecraft.screen); }
 		if (minecraft.player == null)
 		{
@@ -122,6 +123,7 @@ public class MoveTest
 		at(1, () ->
 		{
 			minecraft.options.pauseOnLostFocus = false;
+			minecraft.options.renderDistance().set(12); // the moves are up to 110 blocks away from each other
 			minecraft.options.setCameraType(CameraType.THIRD_PERSON_BACK);
 			server((player) -> Parkourability.get(player).getCapabilities().setAll(true));
 			for (String command : new String[] {
@@ -549,6 +551,6 @@ public class MoveTest
 	{
 		var settings = new LevelSettings("movetest", GameType.SURVIVAL, false, Difficulty.PEACEFUL, true, new GameRules(), WorldDataConfiguration.DEFAULT);
 		minecraft.createWorldOpenFlows().createFreshLevel("movetest" + System.currentTimeMillis(), settings, new WorldOptions(0, false, false),
-				(registries) -> registries.registryOrThrow(Registries.WORLD_PRESET).getHolderOrThrow(WorldPresets.FLAT).value().createWorldDimensions(), minecraft.screen);
+				(registries) -> registries.registryOrThrow(Registries.WORLD_PRESET).getHolderOrThrow(WorldPresets.FLAT).value().createWorldDimensions());
 	}
 }

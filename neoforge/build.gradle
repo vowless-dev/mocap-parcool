@@ -1,11 +1,18 @@
 plugins
 {
-	id "net.neoforged.moddev" version "${neoforge_moddev_version}"
+	id "net.neoforged.moddev.legacyforge" version "${neoforge_moddev_version}"
 }
 
-neoForge
+base.archivesName = "${mod_jar_name}-FORGE-${minecraft_version}"
+
+// ParCool needs a newer version of Forge than NeoForge 47.1, use "-Pforge" to run it
+legacyForge
 {
-	version = neoforge_version
+	enable
+	{
+		if (project.hasProperty("forge")) { forgeVersion = forge_version }
+		else { neoForgeVersion = neoforge_version }
+	}
 
 	runs
 	{
@@ -20,11 +27,21 @@ neoForge
 	}
 }
 
+repositories
+{
+	flatDir { dirs rootProject.file("libs/neoforge") }
+}
+
 // Plays a test in the game: "gradlew runClient -PclientTest"
 if (project.hasProperty("clientTest")) { sourceSets.main.java.srcDir "src/clientTest/java" }
 
+mixin { config "${mod_id}.mixins.json" }
+
+jar { manifest.attributes("MixinConfigs": "${mod_id}.mixins.json") }
+
 dependencies
 {
-	// Mocap Plus and ParCool, see README
-	implementation fileTree(dir: rootProject.file("libs/neoforge"), include: "*.jar")
+	// Mocap Plus, ParCool, see README
+	rootProject.file("libs/neoforge").listFiles().each { modImplementation([group: "libs", name: it.name.replace("-local.jar", ""), version: "local"]) }
+	annotationProcessor "org.spongepowered:mixin:0.8.5:processor"
 }

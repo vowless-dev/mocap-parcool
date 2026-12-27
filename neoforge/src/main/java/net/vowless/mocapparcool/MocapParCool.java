@@ -4,12 +4,12 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 import net.mt1006.mocap.api.v1.MocapAPI;
 import net.mt1006.mocap.api.v1.extension.MocapExtension;
-import net.neoforged.bus.api.EventPriority;
-import net.neoforged.fml.common.Mod;
-import net.neoforged.neoforge.common.NeoForge;
-import net.neoforged.neoforge.event.entity.player.PlayerEvent;
-import net.neoforged.neoforge.event.server.ServerStoppedEvent;
-import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.server.ServerStoppedEvent;
+import net.minecraftforge.event.TickEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -29,9 +29,12 @@ public class MocapParCool
 			extension.registerStateAction(0, (reader, data) -> new MoveState(reader), MoveState::fromEntity);
 		});
 
-		NeoForge.EVENT_BUS.addListener(MocapParCool::onStartTracking);
-		NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, ServerTickEvent.Post.class, (event) -> MovePlayback.onEndTick()); // after mocap
-		NeoForge.EVENT_BUS.addListener(ServerStoppedEvent.class, (event) -> MovePlayback.onServerStop());
+		MinecraftForge.EVENT_BUS.addListener(MocapParCool::onStartTracking);
+		MinecraftForge.EVENT_BUS.addListener(EventPriority.LOWEST, (TickEvent.ServerTickEvent event) -> // after mocap
+		{
+			if (event.phase == TickEvent.Phase.END) { MovePlayback.onEndTick(); }
+		});
+		MinecraftForge.EVENT_BUS.addListener((ServerStoppedEvent event) -> MovePlayback.onServerStop());
 	}
 
 	private static void onStartTracking(PlayerEvent.StartTracking event)

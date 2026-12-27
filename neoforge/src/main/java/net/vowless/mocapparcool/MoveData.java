@@ -67,18 +67,18 @@ public class MoveData
 		T value = property.get();
 		if (value == null) { return; }
 
-		Object newValue = switch (value)
+		Object newValue = value;
+		if (value instanceof InteractingWallDirection direction) { newValue = transformWall(direction, transformer); }
+		else if (value instanceof Enum<?> constant) { newValue = transformEnum(constant, transformer); }
+		else if (value instanceof Vec3 vec) { newValue = isPosition(move, index) ? transformer.transformPos(vec) : transformDirection(vec, transformer); }
+		else if (value instanceof BlockPos pos) { newValue = BlockPos.containing(transformer.transformPos(Vec3.atCenterOf(pos))); }
+		else if (value instanceof Float number)
 		{
-			case InteractingWallDirection direction -> transformWall(direction, transformer);
-			case Enum<?> constant -> transformEnum(constant, transformer);
-			case Vec3 vec -> isPosition(move, index) ? transformer.transformPos(vec) : transformDirection(vec, transformer);
-			case BlockPos pos -> BlockPos.containing(transformer.transformPos(Vec3.atCenterOf(pos)));
-			case Float number when isRotation(move, index) -> transformer.transformRotation(number);
-			case Float number when move.equals("parcool:grapple") && index == 3 -> number * getScale(transformer); // length of the rope
-			case Boolean leftToWall when move.equals("parcool:horizontal_wall_run") && index == 1 -> leftToWall != isMirrored(transformer);
-			case Byte left when move.equals("parcool:skydive") && index == 1 -> isMirrored(transformer) ? (byte)-left : left;
-			default -> value;
-		};
+			if (isRotation(move, index)) { newValue = transformer.transformRotation(number); }
+			else if (move.equals("parcool:grapple") && index == 3) { newValue = number * getScale(transformer); } // length of the rope
+		}
+		else if (value instanceof Boolean leftToWall && move.equals("parcool:horizontal_wall_run") && index == 1) { newValue = leftToWall != isMirrored(transformer); }
+		else if (value instanceof Byte left && move.equals("parcool:skydive") && index == 1) { newValue = isMirrored(transformer) ? (byte)-left : left; }
 		property.set((T)newValue);
 	}
 
