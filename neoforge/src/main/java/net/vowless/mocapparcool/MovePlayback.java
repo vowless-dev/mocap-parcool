@@ -4,12 +4,14 @@ import com.alrex.parcool.ParCool;
 import com.alrex.parcool.api.action.ActionEntry;
 import com.alrex.parcool.api.action.ContinuableAction;
 import com.alrex.parcool.common.Parkourability;
+import com.alrex.parcool.common.action.ParCoolActions;
 import com.alrex.parcool.common.network.ActionGroupStatePacket;
 import com.alrex.parcool.common.network.ActionStateSetPacket;
 import com.alrex.parcool.common.network.PlayerActionPacket;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.Vec3;
 import net.mt1006.mocap.api.v1.extension.MocapPositionTransformer;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
@@ -30,6 +32,7 @@ import java.util.UUID;
  */
 public class MovePlayback
 {
+	private static final int HIDING_TRANSITION = 3; // before that it moves like recorded
 	private static final Map<Player, Actor> actors = new HashMap<>();
 
 	static void play(Player player, List<MoveState.Move> moves, MocapPositionTransformer transformer)
@@ -78,8 +81,24 @@ public class MovePlayback
 			}
 		}
 
+		actor.setHiding(player, actor.moves.containsKey(ParCoolActions.HIDE_IN_BLOCK));
+
 		// it's sent at the end of the next tick, together with the position, like for real players
 		if (!packet.isEmpty()) { ParCool.getActionProcessor().getActionSyncDepot().requestSync(player.getUUID(), packet.create(), false); }
+	}
+
+	/** Has to be called after mocap moved its actors, as it would push them out of the block. */
+	static void onEndTick()
+	{
+		actors.forEach((player, actor) ->
+		{
+			if (!actor.isHiding || player.isRemoved() || ++actor.hidingTicks < HIDING_TRANSITION) { return; }
+			Vec3 point = MoveData.getHidingPoint(actor.decoder);
+			if (point == null) { return; }
+			player.setDeltaMovement(Vec3.ZERO);
+			player.setNoGravity(true);
+			player.setPos(point);
+		});
 	}
 
 	/** Someone who comes closer or joins during a move only gets to know about it this way. */
@@ -109,9 +128,21 @@ public class MovePlayback
 		private final Parkourability decoder;
 		private final Map<ActionEntry<?>, byte[]> moves = new LinkedHashMap<>(); // only the ones it's doing right now
 
+		private boolean isHiding = false;
+		private int hidingTicks = 0;
+
 		private Actor(Player player)
 		{
 			decoder = new Parkourability(player, ParCool.getActionRegistry());
+		}
+
+		private void setHiding(Player player, boolean val)
+		{
+			if (isHiding == val) { return; }
+			isHiding = val;
+			hidingTicks = 0;
+			player.noPhysics = val;
+			player.setNoGravity(false);
 		}
 	}
 

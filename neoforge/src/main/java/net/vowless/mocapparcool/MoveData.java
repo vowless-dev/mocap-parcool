@@ -5,11 +5,13 @@ import com.alrex.parcool.api.action.ActionEntry;
 import com.alrex.parcool.api.action.SynchronizedProperty;
 import com.alrex.parcool.common.Parkourability;
 import com.alrex.parcool.common.action.InteractingWallDirection;
+import com.alrex.parcool.common.action.ParCoolActions;
 import com.alrex.parcool.common.network.ActionGroupStatePacket;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.Vec3;
 import net.mt1006.mocap.api.v1.extension.MocapPositionTransformer;
 import net.vowless.mocapparcool.mixin.SynchronizedDataHolderAccessor;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.Arrays;
 import java.util.Comparator;
@@ -46,6 +48,12 @@ public class MoveData
 		action.getSynchronizedData().acceptPacket(new ActionGroupStatePacket.Entry(ActionGroupStatePacket.Type.DATA, entry, data));
 		for (int i = 0; i < properties.length; i++) { transform(properties[i], entry.id().toString(), i, transformer); }
 		return read(action);
+	}
+
+	/** Where someone who hides in a block is standing. */
+	public static @Nullable Vec3 getHidingPoint(Parkourability parkourability)
+	{
+		return getProperties(parkourability.get(ParCoolActions.HIDE_IN_BLOCK))[2].get() instanceof Vec3 point ? point : null;
 	}
 
 	private static SynchronizedProperty<?>[] getProperties(Action action)

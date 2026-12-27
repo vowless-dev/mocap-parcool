@@ -7,6 +7,9 @@ import com.alrex.parcool.api.action.ParCoolActionEvent;
 import com.alrex.parcool.client.animation.system.PlayerAnimator;
 import com.alrex.parcool.client.input.ParCoolKeyBinds;
 import com.alrex.parcool.common.Parkourability;
+import com.alrex.parcool.common.block.zipline.ZiplineHookTileEntity;
+import com.alrex.parcool.common.zipline.ZiplineInfo;
+import com.alrex.parcool.common.zipline.ZiplineType;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -14,6 +17,7 @@ import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.screens.AccessibilityOnboardingScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Difficulty;
@@ -46,6 +50,7 @@ import java.util.function.Consumer;
 public class MoveTest
 {
 	private static final Minecraft minecraft = Minecraft.getInstance();
+	private static final Set<String> STANDING_STILL = Set.of("hang_on", "hang_down", "hide_in_block");
 	private static final List<Step> steps = new ArrayList<>();
 	private static final Map<KeyMapping, Integer> pressed = new java.util.HashMap<>();
 	private static final Map<String, Timeline> timelines = new TreeMap<>();
@@ -64,7 +69,7 @@ public class MoveTest
 		private final List<Action> newStarts = new ArrayList<>(); // some of their data is only known at the end of the tick
 		private final List<Integer> startTicks = new ArrayList<>();
 		private final Map<String, Vec3> positions = new TreeMap<>(); // after doing the move for a while
-		private final List<Integer> serverTicks = new ArrayList<>(); // the client skips ticks if it stutters
+		private final List<Integer> serverTicks = new ArrayList<>();
 		private int length = 0;
 		private int turned = 0; // ticks in which the animation really changed the model
 	}
@@ -136,8 +141,16 @@ public class MoveTest
 					"fill -10 -60 5 -10 -52 5 oak_fence",
 					"fill -23 -51 6 -17 -51 14 stone", // for the grappling hook
 					"fill -34 -60 -1 -26 -57 30 glass", "fill -33 -60 0 -27 -57 29 water",
-					"fill -40 -60 5 -40 -59 5 hay_block"}) { command(command); }
+					"fill -40 -60 5 -40 -59 5 hay_block",
+					"fill -45 -60 2 -45 -56 2 stone", "setblock -45 -55 2 parcool:wooden_zipline_hook[facing=up]",
+					"fill -45 -60 30 -45 -58 30 stone", "setblock -45 -57 30 parcool:wooden_zipline_hook[facing=up]"}) { command(command); }
 		});
+		at(70, () -> server((player) ->
+		{
+			ZiplineHookTileEntity from = (ZiplineHookTileEntity)player.level().getBlockEntity(new BlockPos(-45, -55, 2));
+			ZiplineHookTileEntity to = (ZiplineHookTileEntity)player.level().getBlockEntity(new BlockPos(-45, -57, 30));
+			from.connectTo(to, new ZiplineInfo(ZiplineType.STRAIGHT, 0xFFFFFF));
+		}));
 
 		int t = 90, start = t;
 		at(t, () -> { observed = "player"; command("mocap recording start"); });
@@ -221,6 +234,9 @@ public class MoveTest
 		press(t, 40, sneakKey);
 		press(t + 5, 30, ParCoolKeyBinds.HIDE_IN_BLOCK.key());
 		t += 60;
+		t = place(t, -44.5, -56.3, 6.5, 0);
+		press(t - 10, 36, hangKey);
+		t += 40;
 		t = place(t, 60.5, -56.7, -0.35, 0);
 		press(t - 10, 36, hangKey);
 		press(t + 18, 6, minecraft.options.keyDown);
@@ -310,7 +326,12 @@ public class MoveTest
 		{
 			if (!(action instanceof ContinuableAction continuableAction) || !continuableAction.isDoing()) { continue; }
 			timeline.moves.computeIfAbsent(getName(action), (name) -> new TreeSet<>()).add(tick);
-			if (continuableAction.getDoingTick() == 12 && !getName(action).contains("run") && !getName(action).contains("sprint")) { timeline.positions.put(getName(action), player.position()); }
+			if (continuableAction.getDoingTick() == 12 && STANDING_STILL.contains(getName(action)))
+			{
+				// other players only see the position the server knows
+				timeline.positions.put(getName(action), player == actor ? player.position() : minecraft.getSingleplayerServer().getPlayerList().getPlayers().get(0).position());
+				if (player != actor) { System.out.println("MT: " + getName(action) + " at " + player.position() + ", on the server " + timeline.positions.get(getName(action))); }
+			}
 			if (continuableAction.getDoingTick() == 5 && player == actor) { photograph(getName(action)); }
 		}
 		getAnimations(player).forEach((name) -> timeline.animations.computeIfAbsent(name, (n) -> new TreeSet<>()).add(tick));
@@ -346,7 +367,7 @@ public class MoveTest
 		System.out.println("MT: recorded ticks " + player.length + ", moves " + count(player.moves) + ", starts " + player.starts);
 		System.out.println("MT: recorded animations " + count(player.animations));
 		for (String move : new String[] {"fast_run", "super_sprint", "crawl", "slide", "dodge", "charge_jump", "vault", "horizontal_wall_run", "hang_on",
-				"climb_up", "slide_down", "dive", "hang_down", "pole_climb", "skydive", "fast_swim", "grapple", "hide_in_block", "castaway"})
+				"climb_up", "slide_down", "dive", "hang_down", "pole_climb", "skydive", "fast_swim", "grapple", "hide_in_block", "castaway", "ride_zipline"})
 		{
 			check(player.moves.containsKey(move), "player should do " + move);
 		}
@@ -360,9 +381,8 @@ public class MoveTest
 			Timeline actor = timelines.get(name);
 			if (actor == null) { check(false, "no " + name); continue; }
 			boolean transformed = !name.startsWith("actor");
-			List<String> expected = player.starts.stream().map((s) -> transformed ? s.split(" ")[0] : s).toList();
-			List<String> seen = actor.starts.stream().map((s) -> transformed ? s.split(" ")[0] : s).toList();
-			check(expected.equals(seen), name + ": started moves should be the same with the same data, seen " + actor.starts);
+			List<String> expected = getStarts(player, transformed), seen = getStarts(actor, transformed);
+			check(expected.equals(seen), name + ": started moves should be the same with the same data, player " + expected + ", actor " + seen);
 			if (transformed) { System.out.println("MT: " + name + " starts " + actor.starts); }
 			if (expected.size() != seen.size() || seen.isEmpty()) { continue; }
 
@@ -378,7 +398,7 @@ public class MoveTest
 				{
 					double distance = pos.distanceTo(actor.positions.getOrDefault(move, Vec3.ZERO));
 					distances.put(move, String.format("%.2f", distance));
-					check(distance < 1.0, name + ": should be at the same place for " + move + ", player " + pos + ", actor " + actor.positions.get(move));
+					check(distance < 0.1, name + ": should be at the same place for " + move + ", player " + pos + ", actor " + actor.positions.get(move));
 				});
 				System.out.println("MT: " + name + ": distances to the player " + distances);
 			}
@@ -404,6 +424,15 @@ public class MoveTest
 		finish(failed ? "FAILED" : "test passed");
 	}
 
+	/** Data of some moves changes every tick, so it's different if the game stuttered. */
+	private static List<String> getStarts(Timeline timeline, boolean withoutData)
+	{
+		return timeline.starts.stream().map((s) -> withoutData || s.startsWith("skydive") || s.startsWith("ride_zipline") || s.startsWith("grapple")
+				|| s.startsWith("hang_down") ? s.split(" ")[0] : s).toList();
+	}
+
+	private record Duration(int ticks, int skipped) {}
+
 	/** Compares how often and how long everything was seen. Returns the biggest difference of a duration. */
 	private static int compare(String name, Timeline player, Map<String, TreeSet<Integer>> expected, Timeline actor, Map<String, TreeSet<Integer>> seen, int tolerance)
 	{
@@ -412,25 +441,39 @@ public class MoveTest
 		keys.addAll(seen.keySet());
 		for (String key : keys)
 		{
-			List<Integer> first = getDurations(player, expected.getOrDefault(key, new TreeSet<>()));
-			List<Integer> second = getDurations(actor, seen.getOrDefault(key, new TreeSet<>()));
-			int difference = first.size() == second.size() ? 0 : 1000;
-			for (int i = 0; i < first.size() && difference < 1000; i++) { difference = Math.max(difference, Math.abs(first.get(i) - second.get(i))); }
-			check(difference <= tolerance, name + ": " + key + " should last equally long, player " + first + ", actor " + second);
-			maxDifference = Math.max(maxDifference, difference);
+			List<Duration> first = getDurations(player, expected.getOrDefault(key, new TreeSet<>()));
+			List<Duration> second = getDurations(actor, seen.getOrDefault(key, new TreeSet<>()));
+			boolean success = first.size() == second.size();
+			for (int i = 0; i < first.size() && success; i++)
+			{
+				int difference = Math.abs(first.get(i).ticks - second.get(i).ticks), skipped = first.get(i).skipped + second.get(i).skipped;
+				success = difference <= tolerance + skipped;
+				if (skipped == 0) { maxDifference = Math.max(maxDifference, difference); }
+				else { System.out.println("MT: " + name + ": game stuttered at " + key + ", player " + first.get(i) + ", actor " + second.get(i)); }
+			}
+			check(success, name + ": " + key + " should last equally long, player " + first + ", actor " + second);
 		}
 		return maxDifference;
 	}
 
-	/** In ticks of the server, as both clients and recordings depend on it. */
-	private static List<Integer> getDurations(Timeline timeline, TreeSet<Integer> ticks)
+	/** In ticks of the server, because the client skips some if it stutters. In this case it can't be compared exactly. */
+	private static List<Duration> getDurations(Timeline timeline, TreeSet<Integer> ticks)
 	{
-		List<Integer> durations = new ArrayList<>();
+		List<Duration> durations = new ArrayList<>();
+		List<Integer> serverTicks = timeline.serverTicks;
 		int start = 0;
 		for (int tick : ticks)
 		{
 			if (!ticks.contains(tick - 1)) { start = tick; }
-			if (!ticks.contains(tick + 1)) { durations.add(timeline.serverTicks.get(tick) - timeline.serverTicks.get(start) + 1); }
+			if (ticks.contains(tick + 1)) { continue; }
+
+			int skipped = 0;
+			for (int i = Math.max(start, 1); i <= Math.min(tick + 1, serverTicks.size() - 1); i++)
+			{
+				int step = serverTicks.get(i) - serverTicks.get(i - 1);
+				if (step > 2) { skipped += step - 1; }
+			}
+			durations.add(new Duration(serverTicks.get(tick) - serverTicks.get(start) + 1, skipped));
 		}
 		return durations;
 	}
