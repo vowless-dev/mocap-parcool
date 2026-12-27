@@ -1,25 +1,27 @@
 package net.vowless.mocapparcool.test;
 
-import com.alrex.parcool.api.action.Action;
-import com.alrex.parcool.api.action.ActionEntry;
-import com.alrex.parcool.api.action.ContinuableAction;
-import com.alrex.parcool.api.action.ParCoolActionEvent;
-import com.alrex.parcool.client.animation.system.PlayerAnimator;
-import com.alrex.parcool.client.input.ParCoolKeyBinds;
-import com.alrex.parcool.common.Parkourability;
+import com.alrex.parcool.api.unstable.action.ParCoolActionEvent;
+import com.alrex.parcool.client.animation.Animator;
+import com.alrex.parcool.client.input.KeyBindings;
+import com.alrex.parcool.common.action.Action;
+import com.alrex.parcool.common.action.impl.ChargeJump;
+import com.alrex.parcool.common.attachment.client.Animation;
+import com.alrex.parcool.common.attachment.common.Parkourability;
 import com.alrex.parcool.common.block.zipline.ZiplineHookTileEntity;
-import com.alrex.parcool.common.zipline.ZiplineInfo;
+import com.alrex.parcool.common.block.zipline.ZiplineInfo;
 import com.alrex.parcool.common.zipline.ZiplineType;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.screens.AccessibilityOnboardingScreen;
+import net.minecraft.client.gui.screens.DisconnectedScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.Mth;
+import net.minecraft.util.Tuple;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.GameType;
@@ -32,31 +34,34 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
-import net.vowless.mocapparcool.MoveData;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /** Plays by itself: does moves with real key input while recording, then compares them with the ones players see on the actor. */
 @EventBusSubscriber(modid = "mocap_parcool", value = Dist.CLIENT)
 public class MoveTest
 {
 	private static final Minecraft minecraft = Minecraft.getInstance();
-	private static final Set<String> STANDING_STILL = Set.of("hang_on", "hang_down", "hide_in_block");
+	private static final Set<String> STANDING_STILL = Set.of("ClingToCliff", "HangDown", "HideInBlock");
+	/** Values set by the data of the packet when a move starts. */
+	private static final Set<String> START_DATA = Set.of("clingWallDirection", "dodgeDirection", "hidingArea", "hidingPoint", "enterPoint", "lookDirection", "startedFromDiving",
+			"wallIsRightward", "runningWallDirection", "runningDirection", "endOffsetFromStart", "slidingVec", "currentAnimation", "wallDirection");
 	private static final List<Step> steps = new ArrayList<>();
 	private static final Map<KeyMapping, Integer> pressed = new java.util.HashMap<>();
 	private static final Map<String, Timeline> timelines = new TreeMap<>();
 	private static final Set<String> photographed = new HashSet<>();
 	private static int ticks = 0, total = 0, lastTick = 0;
-	private static boolean finished = false, opened = false, failed = false, follow = false, staminaChanged = false, ownMoves = false, watching = false;
+	private static boolean finished = false, opened = false, failed = false, follow = false, ownMoves = false, watching = false;
 	private static String observed = null;
 
 	private record Step(int tick, Runnable action) {}
@@ -66,12 +71,12 @@ public class MoveTest
 	{
 		private final Map<String, TreeSet<Integer>> moves = new TreeMap<>(), animations = new TreeMap<>();
 		private final List<String> starts = new ArrayList<>();
-		private final List<Action> newStarts = new ArrayList<>(); // some of their data is only known at the end of the tick
 		private final List<Integer> startTicks = new ArrayList<>();
 		private final Map<String, Vec3> positions = new TreeMap<>(); // after doing the move for a while
 		private final List<Integer> serverTicks = new ArrayList<>();
 		private int length = 0;
-		private int turned = 0; // ticks in which the animation really changed the model
+		private int charge = 0; // of the jump
+		private float bodyYaw = 0.0f; // 5 ticks after starting to run on the wall
 	}
 
 	@SubscribeEvent public static void onTickStart(ClientTickEvent.Pre event)
@@ -91,6 +96,7 @@ public class MoveTest
 		if (minecraft.player == null)
 		{
 			if (minecraft.screen instanceof AccessibilityOnboardingScreen) { minecraft.setScreen(new TitleScreen()); } // on the first start
+			if (opened && minecraft.screen instanceof DisconnectedScreen) { finish("disconnected"); }
 			if (!opened && minecraft.screen instanceof TitleScreen && total > 40) { opened = true; createWorld(); }
 			return;
 		}
@@ -114,19 +120,20 @@ public class MoveTest
 
 	private static void plan()
 	{
-		KeyMapping upKey = minecraft.options.keyUp, leftKey = minecraft.options.keyLeft, jumpKey = minecraft.options.keyJump, sneakKey = minecraft.options.keyShift,
-				sprintKey = minecraft.options.keySprint, fastKey = ParCoolKeyBinds.FAST_MOVE.key(), crawlKey = ParCoolKeyBinds.CRAWL.key(),
-				hangKey = ParCoolKeyBinds.HANG.key(), slideDownKey = ParCoolKeyBinds.SLIDE_DOWN.key(), dodgeKey = ParCoolKeyBinds.DODGE.key(),
-				breakfallKey = ParCoolKeyBinds.BREAKFALL.key(), wallRunKey = ParCoolKeyBinds.HORIZONTAL_WALL_RUN.key();
+		KeyMapping upKey = minecraft.options.keyUp, downKey = minecraft.options.keyDown, leftKey = minecraft.options.keyLeft, rightKey = minecraft.options.keyRight,
+				jumpKey = minecraft.options.keyJump, sneakKey = minecraft.options.keyShift, sprintKey = minecraft.options.keySprint,
+				fastKey = KeyBindings.getKeyFastRunning(), crawlKey = KeyBindings.getKeyCrawl(), dodgeKey = KeyBindings.getKeyDodge(),
+				clingKey = KeyBindings.getKeyGrabWall(), hangKey = KeyBindings.getKeyHangDown(), slideDownKey = KeyBindings.getKeyWallSlide(),
+				breakfallKey = KeyBindings.getKeyBreakfall(), wallRunKey = KeyBindings.getKeyHorizontalWallRun(), wallJumpKey = KeyBindings.getKeyWallJump(),
+				ziplineKey = KeyBindings.getKeyRideZipline(), hideKey = KeyBindings.getKeyHideInBlock(), turnKey = KeyBindings.getKeyQuickTurn();
 
 		at(1, () ->
 		{
 			minecraft.options.pauseOnLostFocus = false;
 			minecraft.options.setCameraType(CameraType.THIRD_PERSON_BACK);
-			server((player) -> Parkourability.get(player).getCapabilities().setAll(true));
 			for (String command : new String[] {
 					"gamerule doMobSpawning false", "gamerule doDaylightCycle false", "gamerule fallDamage true", "time set noon", "kill @e[type=!player]", "forceload add -48 -16 112 80",
-					"mocap settings recording start_instantly true", "effect give @s resistance infinite 3 true", "effect give @s saturation infinite 1 true"}) { command(command); }
+					"mocap settings recording start_instantly true", "effect give @s resistance infinite 3 true", "effect give @s saturation infinite 1 true", "effect give @s parcool:inexhaustible infinite 0 true"}) { command(command); }
 		});
 		at(60, () ->
 		{
@@ -136,10 +143,9 @@ public class MoveTest
 					"fill 37 -60 5 43 -58 9 stone", // edge
 					"fill 47 -60 5 53 -50 5 stone", // wall jump, slide down
 					"fill 57 -60 0 63 -56 3 stone", // platform
-					"fill 77 -60 0 83 -48 5 stone", // high platform
+					"fill 77 -60 0 83 -36 5 stone", // high platform
 					"fill 87 -58 3 93 -58 3 chain[axis=x]",
-					"fill -10 -60 5 -10 -52 5 oak_fence",
-					"fill -23 -51 6 -17 -51 14 stone", // for the grappling hook
+					"fill -13 -60 7 -7 -52 7 stone", // running up
 					"fill -34 -60 -1 -26 -57 30 glass", "fill -33 -60 0 -27 -57 29 water",
 					"fill -40 -60 5 -40 -59 5 hay_block",
 					"fill -45 -60 2 -45 -56 2 stone", "setblock -45 -55 2 parcool:wooden_zipline_hook[facing=up]",
@@ -152,26 +158,33 @@ public class MoveTest
 			from.connectTo(to, new ZiplineInfo(ZiplineType.STRAIGHT, 0xFFFFFF));
 		}));
 
-		int t = 90, start = t;
+		int t = place(90, 0.5, -60, 0.5, 0); // not recorded, the game stutters when it does this for the first time
+		press(t, 45, upKey, sprintKey, fastKey);
+		press(t + 40, 24, crawlKey);
+		t += 80;
+		int start = t;
 		at(t, () -> { observed = "player"; command("mocap recording start"); });
 		t += 5;
 		t = place(t, 0.5, -60, 0.5, 0); // fast running, flip and slide
 		press(t, 45, upKey, sprintKey, fastKey);
-		press(t + 18, 2, jumpKey);
-		press(t + 38, 24, crawlKey);
+		press(t + 18, 2, jumpKey, leftKey, rightKey);
+		press(t + 40, 24, crawlKey);
 		press(t + 45, 15, upKey);
 		t += 75;
 		t = place(t, 0.5, -60, 0.5, 0);
-		press(t, 3, leftKey);
+		press(t, 4, leftKey);
 		press(t + 1, 2, dodgeKey);
-		press(t + 25, 3, upKey);
-		press(t + 26, 2, dodgeKey);
-		press(t + 50, 20, sneakKey);
-		press(t + 65, 2, jumpKey);
-		t += 95;
-		t = place(t, 20.5, -60, 0.5, 0);
+		press(t + 30, 4, upKey);
+		press(t + 31, 2, dodgeKey);
+		press(t + 60, 25, sneakKey);
+		press(t + 82, 2, jumpKey);
+		t += 115;
+		t = place(t, 20.5, -60, 0.5, 0); // over the wall
 		press(t, 45, upKey, sprintKey, fastKey);
 		t += 60;
+		t = place(t, 18.0, -60, 5.5, -30);
+		press(t, 35, upKey, sprintKey, fastKey);
+		t += 50;
 		t = place(t, 30.65, -60, 1.5, 0);
 		press(t, 45, upKey, sprintKey, fastKey);
 		press(t + 14, 2, jumpKey);
@@ -179,75 +192,62 @@ public class MoveTest
 		t += 70;
 		t = place(t, 40.5, -60, 4.6, 0);
 		press(t, 2, jumpKey);
-		press(t + 1, 35, hangKey);
-		press(t + 12, 8, leftKey);
+		press(t + 1, 35, clingKey);
+		press(t + 9, 5, leftKey);
 		press(t + 30, 2, jumpKey);
 		t += 60;
 		t = place(t, 50.5, -60, 4.65, 90);
 		press(t, 2, jumpKey);
-		press(t + 7, 2, jumpKey);
+		press(t + 7, 2, jumpKey, wallJumpKey);
 		t += 35;
 		t = place(t, 50.5, -51, 4.65, 0);
 		press(t - 5, 25, slideDownKey);
 		t += 35;
-		t = place(t, 60.5, -55, 2.5, 0);
+		t = place(t, 60.5, -55, 2.5, 0); // roll
 		press(t, 40, upKey);
 		press(t + 12, 40, breakfallKey);
 		t += 60;
-		t = place(t, 60.5, -55, 2.5, 0);
+		t = place(t, 60.5, -55, 2.5, 0); // tap
 		press(t, 12, upKey);
 		press(t + 12, 40, breakfallKey);
 		t += 60;
-		t = place(t, 80.5, -47, 0.5, 0);
+		t = place(t, 80.5, -35, 0.5, 0); // jump down
 		press(t, 40, upKey, sprintKey, fastKey);
 		press(t + 16, 2, jumpKey);
-		t += 80;
+		press(t + 38, 2, jumpKey);
+		t += 90;
 		t = place(t, 90.5, -60, 3.5, 0);
 		press(t, 2, jumpKey);
 		press(t + 1, 40, hangKey);
-		press(t + 8, 14, upKey);
+		press(t + 8, 4, upKey);
+		press(t + 30, 2, jumpKey);
 		t += 60;
-		t = place(t, -9.5, -60, 4.5, 0);
-		press(t, 35, hangKey);
-		press(t, 25, upKey);
-		t += 50;
+		t = place(t, -9.5, -60, 0.5, 0); // up the wall
+		at(t - 3, () -> command("tp @s ~ ~ ~ 0 -20"));
+		press(t, 40, upKey, sprintKey, fastKey);
+		press(t + 15, 20, jumpKey);
+		t += 60;
 		t = place(t, 0.5, -60, 0.5, 0);
 		press(t, 32, upKey, sprintKey, fastKey);
 		press(t + 28, 4, sneakKey);
 		t += 60;
-		t = place(t, 80.5, -47, 0.5, 0);
-		press(t, 40, upKey, sprintKey, fastKey);
-		press(t + 16, 2, jumpKey);
-		press(t + 28, 2, jumpKey);
-		t += 80;
 		t = place(t, -29.5, -60, 1.5, 0);
 		press(t, 40, upKey, sprintKey, fastKey);
 		t += 55;
-		at(t, () -> command("item replace entity @s weapon.mainhand with parcool:grappling_hook"));
-		t = place(t, -19.5, -60, 2.5, 0);
-		at(t - 3, () -> command("tp @s ~ ~ ~ 0 -48"));
-		press(t, 2, minecraft.options.keyAttack);
-		press(t + 45, 2, jumpKey);
-		t += 70;
-		at(t, () -> command("item replace entity @s weapon.mainhand with air"));
 		t = place(t, -39.5, -60, 4.2, 0);
 		press(t, 40, sneakKey);
-		press(t + 5, 30, ParCoolKeyBinds.HIDE_IN_BLOCK.key());
+		press(t + 5, 30, hideKey);
 		t += 60;
 		t = place(t, -44.5, -56.3, 6.5, 0);
-		press(t - 10, 36, hangKey);
+		press(t - 10, 36, ziplineKey);
 		t += 40;
-		t = place(t, 60.5, -56.7, -0.35, 0);
-		press(t - 10, 36, hangKey);
-		press(t + 18, 6, minecraft.options.keyDown);
-		press(t + 20, 2, jumpKey);
-		t += 50;
-		t = place(t, 0.5, -60, 0.5, 0); // flips
-		press(t, 3, upKey);
+		t = place(t, 0.5, -60, 0.5, 0);
+		press(t, 2, turnKey);
+		t += 20;
+		t = place(t, 0.5, -60, 0.5, 0); // flip backwards
+		press(t, 4, downKey, leftKey, rightKey);
 		press(t + 1, 2, jumpKey);
-		press(t + 25, 3, minecraft.options.keyDown);
-		press(t + 26, 2, jumpKey);
-		t += 50;
+		t += 40;
 		at(t, () -> { observed = null; command("mocap recording stop"); });
 		at(t + 4, () -> command("mocap recording save moves"));
 		int movesLength = t - start + 15;
@@ -255,7 +255,7 @@ public class MoveTest
 		// this recording begins and ends while hanging
 		t = place(t + 20, 40.5, -60, 4.6, 0);
 		press(t, 2, jumpKey);
-		press(t + 1, 130, hangKey);
+		press(t + 1, 130, clingKey);
 		at(t + 20, () -> { observed = "hanging player"; command("mocap recording start"); });
 		at(t + 120, () -> { observed = null; command("mocap recording stop"); });
 		at(t + 124, () -> command("mocap recording save hanging"));
@@ -305,12 +305,7 @@ public class MoveTest
 		AbstractClientPlayer actor = minecraft.level.players().stream().filter((player) -> player != minecraft.player).findFirst().orElse(null);
 		if (follow || watching)
 		{
-			var stamina = Parkourability.get(minecraft.player).getStamina();
-			if (stamina.value() < stamina.max()) { staminaChanged = true; }
-			for (Action action : Parkourability.get(minecraft.player).getActions())
-			{
-				if (action instanceof ContinuableAction continuableAction && continuableAction.isDoing()) { ownMoves = true; }
-			}
+			if (Parkourability.get(minecraft.player).getList().stream().anyMatch(Action::isDoing)) { ownMoves = true; }
 		}
 		if (observed == null) { return; }
 
@@ -319,23 +314,23 @@ public class MoveTest
 		Timeline timeline = timelines.computeIfAbsent(observed, (name) -> new Timeline());
 		int tick = timeline.length++;
 		timeline.serverTicks.add(minecraft.getSingleplayerServer().getTickCount());
-		timeline.newStarts.forEach((action) -> timeline.starts.add(getName(action) + " " + HexFormat.of().formatHex(MoveData.read(action))));
-		timeline.newStarts.clear();
 
-		for (Action action : Parkourability.get(player).getActions())
+		timeline.charge = Math.max(timeline.charge, Parkourability.get(player).get(ChargeJump.class).getChargingTick());
+		for (Action action : Parkourability.get(player).getList())
 		{
-			if (!(action instanceof ContinuableAction continuableAction) || !continuableAction.isDoing()) { continue; }
+			if (!action.isDoing()) { continue; }
+			if (getName(action).equals("HorizontalWallRun") && action.getDoingTick() == 5) { timeline.bodyYaw = (Float)getField(action, "bodyYaw"); }
 			timeline.moves.computeIfAbsent(getName(action), (name) -> new TreeSet<>()).add(tick);
-			if (continuableAction.getDoingTick() == 16 && STANDING_STILL.contains(getName(action)))
+			if (action.getDoingTick() == 16 && (STANDING_STILL.contains(getName(action)) || getName(action).equals("RideZipline")))
 			{
 				// other players only see the position the server knows
 				timeline.positions.put(getName(action), player == actor ? player.position() : minecraft.getSingleplayerServer().getPlayerList().getPlayers().get(0).position());
+				if (getName(action).equals("RideZipline")) { photograph("on rope"); }
 				if (player != actor) { System.out.println("MT: " + getName(action) + " at " + player.position() + ", on the server " + timeline.positions.get(getName(action))); }
 			}
-			if (continuableAction.getDoingTick() == 5 && player == actor) { photograph(getName(action)); }
+			if (action.getDoingTick() == 4 && player == actor) { photograph(getName(action)); }
 		}
 		getAnimations(player).forEach((name) -> timeline.animations.computeIfAbsent(name, (n) -> new TreeSet<>()).add(tick));
-		if (PlayerAnimator.get(player).getCurrentTransformation() != null) { timeline.turned++; }
 
 		if (follow)
 		{
@@ -352,12 +347,12 @@ public class MoveTest
 		if (observed == null || !event.getPlayer().level().isClientSide()) { return; }
 		if ((event.getPlayer() == minecraft.player) != observed.contains("player")) { return; }
 		Timeline timeline = timelines.computeIfAbsent(observed, (name) -> new Timeline());
-		timeline.newStarts.add(event.getAction());
+		timeline.starts.add(getName(event.getAction()) + " " + getStartData((AbstractClientPlayer)event.getPlayer(), event.getAction()));
 		timeline.startTicks.add(minecraft.getSingleplayerServer().getTickCount());
-		if (event.getPlayer() != minecraft.player && !(event.getAction() instanceof ContinuableAction))
+		if (event.getPlayer() != minecraft.player)
 		{
-			String name = getName(event.getAction());
-			at(ticks + 5, () -> photograph(name));
+			String name = getName(event.getAction()) + " start";
+			at(ticks + 4, () -> photograph(name));
 		}
 	}
 
@@ -366,15 +361,12 @@ public class MoveTest
 		Timeline player = timelines.get("player");
 		System.out.println("MT: recorded ticks " + player.length + ", moves " + count(player.moves) + ", starts " + player.starts);
 		System.out.println("MT: recorded animations " + count(player.animations));
-		for (String move : new String[] {"fast_run", "super_sprint", "crawl", "slide", "dodge", "charge_jump", "vault", "horizontal_wall_run", "hang_on",
-				"climb_up", "slide_down", "dive", "hang_down", "pole_climb", "skydive", "fast_swim", "grapple", "hide_in_block", "castaway", "ride_zipline"})
-		{
-			check(player.moves.containsKey(move), "player should do " + move);
-		}
-		for (String move : new String[] {"trick_jump", "wall_jump", "breakfall", "long_jump"})
+		for (String move : new String[] {"FastRun", "Crawl", "Slide", "Dodge", "ChargeJump", "Vault", "HorizontalWallRun", "ClingToCliff", "ClimbUp", "WallSlide", "WallJump",
+				"BreakfallReady", "Roll", "Tap", "Dive", "SkyDive", "HangDown", "JumpFromBar", "VerticalWallRun", "CatLeap", "FastSwim", "HideInBlock", "RideZipline", "QuickTurn", "Flipping"})
 		{
 			check(player.starts.stream().anyMatch((s) -> s.startsWith(move + " ")), "player should do " + move);
 		}
+		check(player.charge >= 9, "player should charge a jump");
 
 		for (String name : new String[] {"actor, pass 1", "actor, pass 2", "rotation 90", "mirror x"})
 		{
@@ -383,6 +375,11 @@ public class MoveTest
 			boolean transformed = !name.startsWith("actor");
 			List<String> expected = getStarts(player, transformed), seen = getStarts(actor, transformed);
 			check(expected.equals(seen), name + ": started moves should be the same with the same data, player " + expected + ", actor " + seen);
+			float expectedYaw = switch (name) { case "rotation 90" -> player.bodyYaw + 90.0f; case "mirror x" -> -player.bodyYaw; default -> player.bodyYaw; };
+			float yawDifference = Math.abs(Mth.wrapDegrees(actor.bodyYaw - expectedYaw));
+			System.out.println("MT: " + name + ": jump charged for " + actor.charge + " ticks, player " + player.charge + ", yaw at the wall " + actor.bodyYaw + ", player " + player.bodyYaw);
+			check(Math.abs(actor.charge - player.charge) <= 1, name + ": jump should be charged for the same time");
+			check(yawDifference < 5.0f, name + ": body should be turned to the wall");
 			if (transformed) { System.out.println("MT: " + name + " starts " + actor.starts); }
 			if (expected.size() != seen.size() || seen.isEmpty()) { continue; }
 
@@ -398,14 +395,15 @@ public class MoveTest
 				{
 					double distance = pos.distanceTo(actor.positions.getOrDefault(move, Vec3.ZERO));
 					distances.put(move, String.format("%.2f", distance));
-					check(distance < 0.1, name + ": should be at the same place for " + move + ", player " + pos + ", actor " + actor.positions.get(move));
+					check(distance < (move.equals("RideZipline") ? 1.5 : 0.1), name + ": should be at the same place for " + move + ", player " + pos + ", actor " + actor.positions.get(move));
 				});
 				System.out.println("MT: " + name + ": distances to the player " + distances);
 			}
-			int differentMoves = compare(name, player, player.moves, actor, actor.moves, 2);
-			int differentAnimations = compare(name, player, player.animations, actor, actor.animations, 3);
+			int differentMoves = compare(name, player, player.moves, actor, actor.moves, 2, 0);
+			// the animation of running is visible for a moment if another one ends a tick earlier
+			int differentAnimations = compare(name, player, player.animations, actor, actor.animations, 3, 3);
 			System.out.println("MT: " + name + ": " + seen.size() + " starts, up to " + maxDifference + " ticks off, durations up to " + differentMoves
-					+ " ticks different, of animations " + differentAnimations + ", model changed in " + actor.turned + " ticks, for the player " + player.turned);
+					+ " ticks different, of animations " + differentAnimations);
 			check(maxDifference <= 3, name + ": moves should start at the same time");
 		}
 
@@ -414,35 +412,40 @@ public class MoveTest
 			Timeline timeline = timelines.get(name);
 			if (timeline == null) { check(false, "no " + name); continue; }
 			System.out.println("MT: " + name + ": ticks " + timeline.length + ", moves " + count(timeline.moves) + ", animations " + count(timeline.animations)
-					+ ", first " + timeline.moves.getOrDefault("hang_on", new TreeSet<>(Set.of(-1))).first() + ", starts " + timeline.starts);
-			int hanging = timeline.moves.getOrDefault("hang_on", new TreeSet<>()).size();
+					+ ", first " + timeline.moves.getOrDefault("ClingToCliff", new TreeSet<>(Set.of(-1))).first() + ", starts " + timeline.starts);
+			int hanging = timeline.moves.getOrDefault("ClingToCliff", new TreeSet<>()).size();
 			check(timeline.length > 30 && hanging >= timeline.length - 4, name + " should hang all the time");
-			check(timeline.animations.getOrDefault("hang_on", new TreeSet<>()).size() >= hanging - 4, name + " should have the animation all the time");
+			check(timeline.animations.getOrDefault("ClingToCliffAnimator", new TreeSet<>()).size() >= hanging - 4, name + " should have the animation all the time");
 		}
-		check(!staminaChanged, "stamina of the viewer shouldn't change");
 		check(!ownMoves, "the viewer shouldn't do any moves");
 		finish(failed ? "FAILED" : "test passed");
 	}
 
-	/** Data of some moves changes every tick, so it's different if the game stuttered. */
+	/** Data without the name is different for other places. */
 	private static List<String> getStarts(Timeline timeline, boolean withoutData)
 	{
-		return timeline.starts.stream().map((s) -> withoutData || s.startsWith("skydive") || s.startsWith("ride_zipline") || s.startsWith("grapple")
-				|| s.startsWith("hang_down") ? s.split(" ")[0] : s).toList();
+		return timeline.starts.stream().map((s) -> withoutData ? s.split(" ")[0] : s).toList();
 	}
 
-	private record Duration(int ticks, int skipped) {}
+	private record Duration(int ticks, int skipped)
+	{
+		private Duration join(Duration next)
+		{
+			return new Duration(ticks + next.ticks, skipped + next.skipped);
+		}
+	}
 
 	/** Compares how often and how long everything was seen. Returns the biggest difference of a duration. */
-	private static int compare(String name, Timeline player, Map<String, TreeSet<Integer>> expected, Timeline actor, Map<String, TreeSet<Integer>> seen, int tolerance)
+	private static int compare(String name, Timeline player, Map<String, TreeSet<Integer>> expected, Timeline actor, Map<String, TreeSet<Integer>> seen, int tolerance, int ignored)
 	{
 		int maxDifference = 0;
 		Set<String> keys = new TreeSet<>(expected.keySet());
 		keys.addAll(seen.keySet());
+		keys.remove("WallJump"); // starts and ends in the same packet
 		for (String key : keys)
 		{
-			List<Duration> first = getDurations(player, expected.getOrDefault(key, new TreeSet<>()));
-			List<Duration> second = getDurations(actor, seen.getOrDefault(key, new TreeSet<>()));
+			List<Duration> first = getDurations(player, expected.getOrDefault(key, new TreeSet<>())), second = getDurations(actor, seen.getOrDefault(key, new TreeSet<>()));
+			removeUnmatched(first, second, tolerance, ignored);
 			boolean success = first.size() == second.size();
 			for (int i = 0; i < first.size() && success; i++)
 			{
@@ -454,6 +457,20 @@ public class MoveTest
 			check(success, name + ": " + key + " should last equally long, player " + first + ", actor " + second);
 		}
 		return maxDifference;
+	}
+
+	/** Removes durations up to the ignored length that only one of them has, and joins the ones where only one of them stopped for a tick. Starts are compared separately. */
+	private static void removeUnmatched(List<Duration> first, List<Duration> second, int tolerance, int ignored)
+	{
+		for (int i = 0; i < Math.max(first.size(), second.size()); i++)
+		{
+			Duration a = i < first.size() ? first.get(i) : null, b = i < second.size() ? second.get(i) : null;
+			if (a != null && b != null && Math.abs(a.ticks - b.ticks) <= tolerance + a.skipped + b.skipped) { continue; }
+			if (a != null && a.ticks <= ignored) { first.remove(i--); }
+			else if (b != null && b.ticks <= ignored) { second.remove(i--); }
+			else if (a != null && b != null && a.ticks < b.ticks && i + 1 < first.size()) { first.set(i, a.join(first.remove(i + 1))); i--; }
+			else if (a != null && b != null && b.ticks < a.ticks && i + 1 < second.size()) { second.set(i, b.join(second.remove(i + 1))); i--; }
+		}
 	}
 
 	/** In ticks of the server, because the client skips some if it stutters. In this case it can't be compared exactly. */
@@ -471,7 +488,7 @@ public class MoveTest
 			for (int i = Math.max(start, 1); i <= Math.min(tick + 1, serverTicks.size() - 1); i++)
 			{
 				int step = serverTicks.get(i) - serverTicks.get(i - 1);
-				if (step > 2) { skipped += step - 1; }
+				if (step > 1) { skipped += step - 1; }
 			}
 			durations.add(new Duration(serverTicks.get(tick) - serverTicks.get(start) + 1, skipped));
 		}
@@ -487,29 +504,48 @@ public class MoveTest
 
 	private static List<String> getAnimations(AbstractClientPlayer player)
 	{
+		Object animator = getField(Animation.get(player), "animator");
+		return animator != null ? List.of(animator.getClass().getSimpleName()) : List.of();
+	}
+
+	private static String getStartData(AbstractClientPlayer player, Action action)
+	{
+		List<String> values = new ArrayList<>();
+		addFields(values, action, (field) -> START_DATA.contains(field.getName()));
+		if (getField(Animation.get(player), "animator") instanceof Animator animator)
+		{
+			values.add(animator.getClass().getSimpleName());
+			addFields(values, animator, (field) -> field.getType().isEnum()); // sides and directions
+		}
+		return String.join(",", values);
+	}
+
+	private static void addFields(List<String> values, Object object, Predicate<Field> filter)
+	{
+		for (Field field : object.getClass().getDeclaredFields())
+		{
+			if (Modifier.isStatic(field.getModifiers()) || !filter.test(field)) { continue; }
+			Object value = getField(object, field.getName());
+			if (value instanceof Tuple<?, ?> tuple) { value = tuple.getA() + "-" + tuple.getB(); }
+			if (value instanceof Vec3 vec) { value = String.format("(%.3f %.3f %.3f)", vec.x + 0.0, vec.y + 0.0, vec.z + 0.0).replace("-0.000", "0.000"); }
+			values.add(field.getName() + "=" + value);
+		}
+	}
+
+	private static Object getField(Object object, String name)
+	{
 		try
 		{
-			List<String> names = new ArrayList<>();
-			for (Object working : (List<?>)getField(getField(PlayerAnimator.get(player), "animationProcessor"), "animators"))
-			{
-				names.add(getField(getField(working, "registration"), "location").toString().replace("parcool:", ""));
-			}
-			return names;
+			Field field = object.getClass().getDeclaredField(name);
+			field.setAccessible(true);
+			return field.get(object);
 		}
 		catch (ReflectiveOperationException e) { throw new RuntimeException(e); }
 	}
 
-	private static Object getField(Object object, String name) throws ReflectiveOperationException
-	{
-		Field field = object.getClass().getDeclaredField(name);
-		field.setAccessible(true);
-		return field.get(object);
-	}
-
 	private static String getName(Action action)
 	{
-		ActionEntry<?> entry = action.getEntry();
-		return entry.id().getPath();
+		return action.getClass().getSimpleName();
 	}
 
 	private static void photograph(String name)
@@ -547,8 +583,8 @@ public class MoveTest
 
 	private static void createWorld()
 	{
-		var settings = new LevelSettings("movetest", GameType.SURVIVAL, false, Difficulty.PEACEFUL, true, new GameRules(), WorldDataConfiguration.DEFAULT);
+		var settings = new LevelSettings("movetest", GameType.SURVIVAL, false, Difficulty.PEACEFUL, true, new GameRules(WorldDataConfiguration.DEFAULT.enabledFeatures()), WorldDataConfiguration.DEFAULT);
 		minecraft.createWorldOpenFlows().createFreshLevel("movetest" + System.currentTimeMillis(), settings, new WorldOptions(0, false, false),
-				(registries) -> registries.registryOrThrow(Registries.WORLD_PRESET).getHolderOrThrow(WorldPresets.FLAT).value().createWorldDimensions(), minecraft.screen);
+				WorldPresets::createFlatWorldDimensions, minecraft.screen);
 	}
 }

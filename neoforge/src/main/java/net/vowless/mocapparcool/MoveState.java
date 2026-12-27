@@ -1,8 +1,8 @@
 package net.vowless.mocapparcool;
 
-import com.alrex.parcool.api.action.Action;
-import com.alrex.parcool.api.action.ContinuableAction;
-import com.alrex.parcool.common.Parkourability;
+import com.alrex.parcool.common.action.Action;
+import com.alrex.parcool.common.action.impl.ChargeJump;
+import com.alrex.parcool.common.attachment.common.Parkourability;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.mt1006.mocap.api.v1.extension.MocapRecordingData;
@@ -14,7 +14,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-/** Moves a player is doing right now, including the ones that started or ended in this tick. */
+/** Moves a player is doing right now, including the ones that started in this tick and already ended. */
 public class MoveState implements MocapStateAction
 {
 	private static final int DOING = 1, STARTED = 2;
@@ -27,11 +27,9 @@ public class MoveState implements MocapStateAction
 		int count = reader.readPackedInt();
 		for (int i = 0; i < count; i++)
 		{
-			String id = reader.readString();
+			String name = reader.readString();
 			int flags = reader.readByte();
-			byte[] data = new byte[reader.readPackedInt()];
-			for (int j = 0; j < data.length; j++) { data[j] = reader.readByte(); }
-			moves.add(new Move(id, (flags & DOING) != 0, (flags & STARTED) != 0, data));
+			moves.add(new Move(name, (flags & DOING) != 0, (flags & STARTED) != 0, readData(reader), readData(reader)));
 		}
 	}
 
@@ -40,19 +38,12 @@ public class MoveState implements MocapStateAction
 	{
 		if (!(entity instanceof Player player)) { return null; }
 		MoveState state = new MoveState();
-		Parkourability parkourability = Parkourability.get(player);
-		if (parkourability == null) { return state; }
-
-		for (Action action : parkourability.getActions())
+		for (Action action : Parkourability.get(player).getList())
 		{
-			boolean started = action.getTickSinceStarted() == 1;
-			boolean doing = false, ended = false;
-			if (action instanceof ContinuableAction continuableAction)
-			{
-				doing = continuableAction.isDoing();
-				ended = !doing && continuableAction.getNotDoingTick() == 1;
-			}
-			if (doing || started || ended) { state.moves.add(new Move(action.getEntry().id().toString(), doing, started, MoveData.read(action))); }
+			boolean started = action.getTickFromLastStarted() == 1;
+			boolean charging = action instanceof ChargeJump chargeJump && chargeJump.isCharging(); // visible before the jump
+			if (!action.isDoing() && !started && !charging) { continue; }
+			state.moves.add(new Move(action.getClass().getSimpleName(), action.isDoing(), started, ReceivedData.getStart(player, action), ReceivedData.getState(player, action)));
 		}
 		return state;
 	}
@@ -65,12 +56,11 @@ public class MoveState implements MocapStateAction
 		// saved again without it, otherwise a recording trimmed after a jump would begin with it
 		if (previous.moves.stream().anyMatch((m) -> m.started && !m.doing)) { return true; }
 
-		List<Move> current = moves.stream().filter(Move::doing).toList();
-		List<Move> old = previous.moves.stream().filter(Move::doing).toList();
-		if (current.size() != old.size()) { return true; }
-		for (int i = 0; i < current.size(); i++)
+		if (moves.size() != previous.moves.size()) { return true; }
+		for (int i = 0; i < moves.size(); i++)
 		{
-			if (!current.get(i).id.equals(old.get(i).id) || !Arrays.equals(current.get(i).data, old.get(i).data)) { return true; }
+			Move move = moves.get(i), old = previous.moves.get(i);
+			if (!move.name.equals(old.name) || move.doing != old.doing || !Arrays.equals(move.start, old.start) || !Arrays.equals(move.state, old.state)) { return true; }
 		}
 		return false;
 	}
@@ -80,11 +70,24 @@ public class MoveState implements MocapStateAction
 		writer.addPackedInt(moves.size());
 		for (Move move : moves)
 		{
-			writer.addString(move.id);
+			writer.addString(move.name);
 			writer.addByte((byte)((move.doing ? DOING : 0) | (move.started ? STARTED : 0)));
-			writer.addPackedInt(move.data.length);
-			for (byte b : move.data) { writer.addByte(b); }
+			writeData(writer, move.start);
+			writeData(writer, move.state);
 		}
+	}
+
+	private static byte[] readData(Reader reader)
+	{
+		byte[] data = new byte[reader.readPackedInt()];
+		for (int i = 0; i < data.length; i++) { data[i] = reader.readByte(); }
+		return data;
+	}
+
+	private static void writeData(Writer writer, byte[] data)
+	{
+		writer.addPackedInt(data.length);
+		for (byte b : data) { writer.addByte(b); }
 	}
 
 	@Override public Result execute(MocapActionContext ctx)
@@ -94,5 +97,10 @@ public class MoveState implements MocapStateAction
 		return Result.OK;
 	}
 
-	public record Move(String id, boolean doing, boolean started, byte[] data) {}
+	/**
+	 * @param doing false if it already ended, or if the player is only charging a jump
+	 * @param start values sent when it started
+	 * @param state values that can change every tick
+	 */
+	public record Move(String name, boolean doing, boolean started, byte[] start, byte[] state) {}
 }
